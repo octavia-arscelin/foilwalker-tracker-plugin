@@ -101,7 +101,6 @@ namespace FoilwalkerTracker
                         inputStream.Read(bytes, 0, index.Length);
                         memoryStream.Write(bytes, 0, index.Length);
                         memoryStream.Seek(0, SeekOrigin.Begin);
-                        memoryStream.Seek(0, SeekOrigin.Begin);
                         handleMessage(memoryStream);
                     }
                 }

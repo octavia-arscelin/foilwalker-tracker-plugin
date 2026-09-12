@@ -53,12 +53,22 @@ namespace FoilwalkerTracker.Windows
 
         internal void OnActionRequestReceived(object? sender, FWTActionRequest e)
         {
+            plugin.outputToLog(e.requestId.ToString());
             if(!actionRequests.Exists(x => x.requestId == e.requestId)) actionRequests.Add(e);
         }
 
         internal void OnActionAcknowledgeReceived(object? sender, FWTActionAcknowledge e)
         {
+            plugin.outputToLog(e.requestId.ToString());
             if (actionRequests.Exists(x => x.requestId == e.requestId)) actionRequests.Remove(actionRequests.First(x => x.requestId == e.requestId));
+        }
+
+        internal void OnConnectionUpdate(object? sender, ConnectionStatus e)
+        {
+            if(e != ConnectionStatus.LOGIN_SUCCESS)
+            {
+                actionRequests.Clear();
+            }
         }
     }
 }

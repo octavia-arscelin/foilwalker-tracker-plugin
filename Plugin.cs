@@ -85,6 +85,7 @@ public sealed class Plugin : IDalamudPlugin
         //Connection update
         ClientNetworkingHandler.OnConnectionUpdate += OnConnectionUpdate;
         ClientNetworkingHandler.OnConnectionUpdate += GameListWindow.OnConnectionUpdate;
+        ClientNetworkingHandler.OnConnectionUpdate += GameRequestsWindow.OnConnectionUpdate;
 
         //Gamelist update
         ClientNetworkingHandler.OnGameListReceived += GameListWindow.OnGameListReceived;
@@ -138,6 +139,7 @@ public sealed class Plugin : IDalamudPlugin
         //Connection update
         ClientNetworkingHandler.OnConnectionUpdate -= OnConnectionUpdate;
         ClientNetworkingHandler.OnConnectionUpdate -= GameListWindow.OnConnectionUpdate;
+        ClientNetworkingHandler.OnConnectionUpdate -= GameRequestsWindow.OnConnectionUpdate;
 
         //Gamelist update
         ClientNetworkingHandler.OnGameListReceived -= GameListWindow.OnGameListReceived;
