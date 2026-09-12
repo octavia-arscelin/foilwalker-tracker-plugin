@@ -7,6 +7,8 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Serialization;
@@ -78,67 +80,29 @@ namespace FoilwalkerTracker
 
         public async Task receiveMessagesAsync()
         {
-            XmlSerializer serializer = new XmlSerializer(typeof(FWTMessage));
             while (true)
             {
                 try
                 {
-                    MemoryStream memoryStream = new MemoryStream();
-                    var bytes = new byte[2048*32];
-                    var i = 0;
+                    MemoryStream inputStream = new MemoryStream();
+                    var bytes = new byte[65536];
                     var off = stream.Read(bytes, 0, bytes.Length);
-                    memoryStream.Write(bytes, 0, off);
-                    if (memoryStream.Length == 0) break;
-                    memoryStream.Seek(0, SeekOrigin.Begin);
-                    var message = serializer.Deserialize(memoryStream) as FWTMessage;
-                    memoryStream.Seek(0, SeekOrigin.Begin);
-                    switch (message?.operation)
+                    inputStream.Write(bytes, 0, off);
+                    if (inputStream.Length == 0) break;
+                    inputStream.Seek(0, SeekOrigin.Begin);
+                    var indexes = Regex.Matches(Encoding.ASCII.GetString(inputStream.ToArray()), "<\\?xml.*?</message>",RegexOptions.Singleline);
+
+                    var i = 0;
+                    bytes = new byte[65536];
+                    foreach (Match index in indexes)
                     {
-                        case MessageType.LOGIN_RESPONSE:
-                            {
-                                var inSerializer = new XmlSerializer(typeof(FWTLoginResponse));
-                                if (inSerializer.Deserialize(memoryStream) is FWTLoginResponse response) HandleLoginResponse(response);
-                            }
-                            break;
-                        case MessageType.GAMELIST_RESPONSE:
-                            {
-                                var inSerializer = new XmlSerializer(typeof(FWTGameListResponse));
-                                if (inSerializer.Deserialize(memoryStream) is FWTGameListResponse response) HandleGameListResponse(response);
-                            }
-                            break;
-                        case MessageType.GAMEJOIN_RESPONSE:
-                            {
-                                var inSerializer = new XmlSerializer(typeof(FWTGameJoinResponse));
-                                if (inSerializer.Deserialize(memoryStream) is FWTGameJoinResponse response) HandleGameJoinResponse(response);
-                            }
-                            break;
-                        case MessageType.GAME_UPDATE:
-                            {
-                                var inSerializer = new XmlSerializer(typeof(FWTGameUpdate));
-                                if (inSerializer.Deserialize(memoryStream) is FWTGameUpdate response) HandleGameUpdate(response);
-                            }
-                            break;
-                        case MessageType.ACTION_REQUEST:
-                            {
-                                var inSerializer = new XmlSerializer(typeof(FWTActionRequest));
-                                if (inSerializer.Deserialize(memoryStream) is FWTActionRequest response) HandleActionRequest(response);
-                            }
-                            break;
-                        case MessageType.ACTION_ACKNOWLEDGE:
-                            {
-                                var inSerializer = new XmlSerializer(typeof(FWTActionAcknowledge));
-                                if (inSerializer.Deserialize(memoryStream) is FWTActionAcknowledge response) HandleActionAcknowledge(response);
-                            }
-                            break;
-                        case MessageType.GAMELEAVE_RESPONSE:
-                            {
-                                var inSerializer = new XmlSerializer(typeof(FWTGameLeaveResponse));
-                                if (inSerializer.Deserialize(memoryStream) is FWTGameLeaveResponse response) HandleGameLeaveResponse(response);
-                            }
-                            break;
-                        default:
-                            Console.WriteLine("Unknown message type; discarded");
-                            break;
+                        var memoryStream = new MemoryStream();
+                        inputStream.Seek(index.Index, SeekOrigin.Begin);
+                        inputStream.Read(bytes, 0, index.Length);
+                        memoryStream.Write(bytes, 0, index.Length);
+                        memoryStream.Seek(0, SeekOrigin.Begin);
+                        memoryStream.Seek(0, SeekOrigin.Begin);
+                        handleMessage(memoryStream);
                     }
                 }
                 catch (Exception ex)
@@ -158,6 +122,61 @@ namespace FoilwalkerTracker
                 }
             }
             OnConnectionUpdate.Invoke(this, ConnectionStatus.OFFLINE);
+        }
+
+        private void handleMessage(MemoryStream memoryStream)
+        {
+            XmlSerializer serializer = new XmlSerializer(typeof(FWTMessage));
+            var message = serializer.Deserialize(memoryStream) as FWTMessage;
+            memoryStream.Seek(0, SeekOrigin.Begin);
+            switch (message?.operation)
+            {
+                case MessageType.LOGIN_RESPONSE:
+                    {
+                        var inSerializer = new XmlSerializer(typeof(FWTLoginResponse));
+                        if (inSerializer.Deserialize(memoryStream) is FWTLoginResponse response) HandleLoginResponse(response);
+                    }
+                    break;
+                case MessageType.GAMELIST_RESPONSE:
+                    {
+                        var inSerializer = new XmlSerializer(typeof(FWTGameListResponse));
+                        if (inSerializer.Deserialize(memoryStream) is FWTGameListResponse response) HandleGameListResponse(response);
+                    }
+                    break;
+                case MessageType.GAMEJOIN_RESPONSE:
+                    {
+                        var inSerializer = new XmlSerializer(typeof(FWTGameJoinResponse));
+                        if (inSerializer.Deserialize(memoryStream) is FWTGameJoinResponse response) HandleGameJoinResponse(response);
+                    }
+                    break;
+                case MessageType.GAME_UPDATE:
+                    {
+                        var inSerializer = new XmlSerializer(typeof(FWTGameUpdate));
+                        if (inSerializer.Deserialize(memoryStream) is FWTGameUpdate response) HandleGameUpdate(response);
+                    }
+                    break;
+                case MessageType.ACTION_REQUEST:
+                    {
+                        var inSerializer = new XmlSerializer(typeof(FWTActionRequest));
+                        if (inSerializer.Deserialize(memoryStream) is FWTActionRequest response) HandleActionRequest(response);
+                    }
+                    break;
+                case MessageType.ACTION_ACKNOWLEDGE:
+                    {
+                        var inSerializer = new XmlSerializer(typeof(FWTActionAcknowledge));
+                        if (inSerializer.Deserialize(memoryStream) is FWTActionAcknowledge response) HandleActionAcknowledge(response);
+                    }
+                    break;
+                case MessageType.GAMELEAVE_RESPONSE:
+                    {
+                        var inSerializer = new XmlSerializer(typeof(FWTGameLeaveResponse));
+                        if (inSerializer.Deserialize(memoryStream) is FWTGameLeaveResponse response) HandleGameLeaveResponse(response);
+                    }
+                    break;
+                default:
+                    Console.WriteLine("Unknown message type; discarded");
+                    break;
+            }
         }
 
         private void HandleGameLeaveResponse(FWTGameLeaveResponse response)
