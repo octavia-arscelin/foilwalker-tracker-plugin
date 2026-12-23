@@ -14,9 +14,10 @@ namespace FoilwalkerTracker
         };
 
         public readonly static Dictionary<FWTActionType, string> actionNames = new() {
-            {FWTActionType.DAMAGE,"Damage"},
-            {FWTActionType.HEAL,"Heal"},
-            {FWTActionType.STAGGER,"Stagger"}
+            {FWTActionType.DAMAGE,"Damage @e1 for @v1"},
+            {FWTActionType.HEAL,"Heal @e1 for @v1"},
+            {FWTActionType.STAGGER,"Stagger @e1 for @v1"},
+            {FWTActionType.MAX_HP, "Set @e1's max HP to @v1"}
         };
 
         public readonly static Dictionary<ConnectionStatus, string> connectionStrings = new()

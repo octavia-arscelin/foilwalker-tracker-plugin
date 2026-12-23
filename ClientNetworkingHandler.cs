@@ -1,29 +1,31 @@
-using FoilwalkerTracker.Windows;
+using foilwalker_commons.Networking;
 using FoilwalkerTrackerLib.Model;
 using FoilwalkerTrackerLib.Networking;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Serialization;
+using static FoilwalkerTracker.Components.GamelistTab;
 
 namespace FoilwalkerTracker
 {
     public enum ConnectionStatus
     {
-        OFFLINE, CONNECTING, SOCKET_ESTABLISHED, SOCKET_FAILURE, LOGIN_SUCCESS, LOGIN_FAILURE, CONNECTION_LOST, AUTHENTICATION_FAILURE
+        OFFLINE, CONNECTING, SOCKET_ESTABLISHED, SOCKET_FAILURE, LOGIN_SUCCESS,
+        LOGIN_FAILURE, CONNECTION_LOST, AUTHENTICATION_FAILURE, LOGOFF_SUCCESS,
     }
 
-    internal class ClientNetworkingHandler(Plugin plugin) : IDisposable
+    internal class ClientNetworkingHandler : IDisposable
     {
-        private Plugin plugin = plugin;
-
+        private readonly Plugin plugin;
         public event EventHandler<ConnectionStatus> OnConnectionUpdate;
         public event EventHandler<FWTGameWrapperSerializable[]> OnGameListReceived;
         public event EventHandler<GameJoinResponseEventArgs> OnGameJoin;
@@ -32,259 +34,251 @@ namespace FoilwalkerTracker
         public event EventHandler<FWTActionAcknowledge> OnActionAcknowledgeReceived;
         public event EventHandler<FWTGameLeaveResponse> OnGameLeaveResponseReceived;
 
+        public delegate void FWTMessageHandler(FWTMessage message);
+        public readonly Dictionary<MessageType, FWTMessageHandler> handlers;
+
         private TcpClient? client;
         private SslStream? stream;
+        private FWTToken? token;
+
+        public ClientNetworkingHandler(Plugin plugin)
+        {
+            this.plugin = plugin;
+            handlers = new Dictionary<MessageType, FWTMessageHandler>()
+            {
+                { MessageType.LOGIN_RESPONSE, HandleLoginResponse },
+                { MessageType.LOGOFF_RESPONSE, HandleLogoffResponse },
+                { MessageType.GAMELIST_RESPONSE, HandleGameListResponse },
+                { MessageType.GAMEJOIN_RESPONSE, HandleGameJoinResponse },
+                { MessageType.GAME_UPDATE, HandleGameUpdate },
+                { MessageType.ACTION_REQUEST, HandleActionRequest },
+                { MessageType.ACTION_ACKNOWLEDGE, HandleActionAcknowledge },
+                { MessageType.GAMELEAVE_RESPONSE, HandleGameLeaveResponse },
+            };
+        }
 
         public async Task<int> ConnectToServerAsync(string host, int port)
         {
-                client = new TcpClient();
-                await client.ConnectAsync(host, port);
-                stream = new SslStream(client.GetStream(), false, new RemoteCertificateValidationCallback(ValidateServerCertificate), null);
-                try
-                {
-                    await stream.AuthenticateAsClientAsync(host,null,SslProtocols.Tls12 | SslProtocols.Tls13,true);
-                    OnConnectionUpdate.Invoke(this, ConnectionStatus.SOCKET_ESTABLISHED);
-                    Task.Run(() => receiveMessagesAsync());
-                    return 0;
-                }
-                catch(AuthenticationException ex)
-                {
-                    OnConnectionUpdate.Invoke(this, ConnectionStatus.AUTHENTICATION_FAILURE);
-                    return -5;
-                }
-                catch(Exception ex)
-                {
-                    OnConnectionUpdate.Invoke(this,ConnectionStatus.SOCKET_FAILURE);
-                    plugin.outputToLog(ex.Message);
-                    return -1;
-                }
+            client = new TcpClient();
+            await client.ConnectAsync(host, port);
+            stream = new SslStream(client.GetStream(), false, new RemoteCertificateValidationCallback(ValidateServerCertificate), null);
+            try
+            {
+                await stream.AuthenticateAsClientAsync(host, null, SslProtocols.Tls12 | SslProtocols.Tls13, true);
+                OnConnectionUpdate.Invoke(this, ConnectionStatus.SOCKET_ESTABLISHED);
+                Task.Run(() => ReceiveMessagesAsync());
+                return 0;
+            }
+            catch (AuthenticationException ex)
+            {
+                OnConnectionUpdate.Invoke(this, ConnectionStatus.AUTHENTICATION_FAILURE);
+                Plugin.OutputToLog(ex.Message);
+                return -5;
+            }
+            catch (Exception ex)
+            {
+                OnConnectionUpdate.Invoke(this, ConnectionStatus.SOCKET_FAILURE);
+                Plugin.OutputToLog(ex.Message);
+                return -1;
+            }
         }
 
         private bool ValidateServerCertificate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors sslPolicyErrors)
         {
             if (sslPolicyErrors == SslPolicyErrors.None) return true;
-            plugin.outputToLog($"Certificate error: {sslPolicyErrors}");
+            Plugin.OutputToLog($"Certificate error: {sslPolicyErrors}");
             return false;
         }
 
-        public int SendMessage<T>(T message) where T : FWTMessage
+        public int SendMessage(FWTMessage message)
         {
-            //MemoryStream memoryStream = new MemoryStream();
             if (stream == null) return -1;
-            XmlSerializer serializer = new XmlSerializer(typeof(T));
+            message.token = token;
+            XmlSerializer serializer = new(typeof(FWTMessage));
             serializer.Serialize(stream, message);
-            //serializer.Serialize(memoryStream, message);
-            //plugin.outputToLog(Encoding.ASCII.GetString(memoryStream.ToArray()));
             return 0;
         }
 
-        public async Task receiveMessagesAsync()
+        public async Task ReceiveMessagesAsync()
         {
             while (true)
             {
                 try
                 {
-                    MemoryStream inputStream = new MemoryStream();
+                    MemoryStream inputStream = new();
                     var bytes = new byte[65536];
                     var off = stream.Read(bytes, 0, bytes.Length);
-                    inputStream.Write(bytes, 0, off);
-                    if (inputStream.Length == 0) break;
-                    inputStream.Seek(0, SeekOrigin.Begin);
-                    var indexes = Regex.Matches(Encoding.ASCII.GetString(inputStream.ToArray()), "<\\?xml.*?</message>",RegexOptions.Singleline);
-
-                    var i = 0;
-                    bytes = new byte[65536];
+                    if (off == 0) break;
+                    var indexes = Regex.Matches(Encoding.ASCII.GetString(bytes.Take(off).ToArray()), "<\\?xml.*?</message>", RegexOptions.Singleline);
                     foreach (Match index in indexes)
                     {
                         var memoryStream = new MemoryStream();
-                        inputStream.Seek(index.Index, SeekOrigin.Begin);
-                        inputStream.Read(bytes, 0, index.Length);
-                        memoryStream.Write(bytes, 0, index.Length);
+                        memoryStream.Write([.. bytes.Skip(index.Index).Take(index.Length)], 0, index.Length);
                         memoryStream.Seek(0, SeekOrigin.Begin);
-                        handleMessage(memoryStream);
+                        XmlSerializer xmlSerializer = new(typeof(FWTMessage));
+                        if (xmlSerializer.Deserialize(memoryStream) is FWTMessage message) handlers[message.operation]?.Invoke(message);
                     }
                 }
                 catch (Exception ex)
                 {
-                    plugin.outputToLog(ex.Message);
-                    plugin.outputToLog(ex.StackTrace);
-                    if (ex.InnerException != null) 
-                    { 
-                        plugin.outputToLog(ex.InnerException.Message);
-                        plugin.outputToLog(ex.InnerException.StackTrace);
+                    Plugin.OutputToLog(ex.Message);
+                    if (ex.InnerException != null)
+                    {
+                        Plugin.OutputToLog(ex.InnerException.Message);
                     }
-                    plugin.outputToLog("Unhandled exception : disconnecting");
-                    if (stream != null) stream.Dispose();
-                    if (client != null) client.Dispose();
+                    Plugin.OutputToLog("Unhandled exception : disconnecting");
+                    stream?.Dispose();
+                    client?.Dispose();
                     OnConnectionUpdate(this, ConnectionStatus.CONNECTION_LOST);
                     break;
                 }
             }
             OnConnectionUpdate.Invoke(this, ConnectionStatus.OFFLINE);
         }
-
-        private void handleMessage(MemoryStream memoryStream)
+        
+        private void HandleGameLeaveResponse(FWTMessage message)
         {
-            XmlSerializer serializer = new XmlSerializer(typeof(FWTMessage));
-            var message = serializer.Deserialize(memoryStream) as FWTMessage;
-            memoryStream.Seek(0, SeekOrigin.Begin);
-            switch (message?.operation)
-            {
-                case MessageType.LOGIN_RESPONSE:
-                    {
-                        var inSerializer = new XmlSerializer(typeof(FWTLoginResponse));
-                        if (inSerializer.Deserialize(memoryStream) is FWTLoginResponse response) HandleLoginResponse(response);
-                    }
-                    break;
-                case MessageType.GAMELIST_RESPONSE:
-                    {
-                        var inSerializer = new XmlSerializer(typeof(FWTGameListResponse));
-                        if (inSerializer.Deserialize(memoryStream) is FWTGameListResponse response) HandleGameListResponse(response);
-                    }
-                    break;
-                case MessageType.GAMEJOIN_RESPONSE:
-                    {
-                        var inSerializer = new XmlSerializer(typeof(FWTGameJoinResponse));
-                        if (inSerializer.Deserialize(memoryStream) is FWTGameJoinResponse response) HandleGameJoinResponse(response);
-                    }
-                    break;
-                case MessageType.GAME_UPDATE:
-                    {
-                        var inSerializer = new XmlSerializer(typeof(FWTGameUpdate));
-                        if (inSerializer.Deserialize(memoryStream) is FWTGameUpdate response) HandleGameUpdate(response);
-                    }
-                    break;
-                case MessageType.ACTION_REQUEST:
-                    {
-                        var inSerializer = new XmlSerializer(typeof(FWTActionRequest));
-                        if (inSerializer.Deserialize(memoryStream) is FWTActionRequest response) HandleActionRequest(response);
-                    }
-                    break;
-                case MessageType.ACTION_ACKNOWLEDGE:
-                    {
-                        var inSerializer = new XmlSerializer(typeof(FWTActionAcknowledge));
-                        if (inSerializer.Deserialize(memoryStream) is FWTActionAcknowledge response) HandleActionAcknowledge(response);
-                    }
-                    break;
-                case MessageType.GAMELEAVE_RESPONSE:
-                    {
-                        var inSerializer = new XmlSerializer(typeof(FWTGameLeaveResponse));
-                        if (inSerializer.Deserialize(memoryStream) is FWTGameLeaveResponse response) HandleGameLeaveResponse(response);
-                    }
-                    break;
-                default:
-                    Console.WriteLine("Unknown message type; discarded");
-                    break;
-            }
-        }
-
-        private void HandleGameLeaveResponse(FWTGameLeaveResponse response)
-        {
-            if(response.gameId == plugin.gameId)
+            FWTGameLeaveResponse response = (FWTGameLeaveResponse)message.data;
+            if (response.gameId == plugin.gameId)
             {
                 OnGameLeaveResponseReceived.Invoke(this, response);
             }
         }
 
-        private void HandleActionAcknowledge(FWTActionAcknowledge response)
+        private void HandleActionAcknowledge(FWTMessage message)
         {
-            if(response.gameId == plugin.gameId)
+            FWTActionAcknowledge response = (FWTActionAcknowledge)message.data;
+            if (response.gameId == plugin.gameId)
             {
                 OnActionAcknowledgeReceived.Invoke(this, response);
             }
         }
+        
 
-        private void HandleActionRequest(FWTActionRequest response)
+        private void HandleActionRequest(FWTMessage message)
         {
-            if(response.gameId == plugin.gameId)
+            FWTActionRequest response = (FWTActionRequest)message.data;
+            if (response.gameId == plugin.gameId)
             {
                 OnActionRequestReceived.Invoke(this, response);
             }
         }
-
-        private void HandleGameUpdate(FWTGameUpdate response)
+        
+        private void HandleGameUpdate(FWTMessage message)
         {
-            if(response.game != null)
+            FWTGameUpdate response = (FWTGameUpdate)message.data;
+            if (response.game != null)
             {
                 OnGameUpdate.Invoke(this, response.game);
+                plugin.charactersId = response.clientCharacters;
             }
         }
 
-        private void HandleGameJoinResponse(FWTGameJoinResponse response)
+        private void HandleGameJoinResponse(FWTMessage message)
         {
-            if (response.success && response.game != null)
+            FWTGameJoinResponse response = (FWTGameJoinResponse)message.data;
+            if (response.status == 0 && response.game != null)
             {
-                OnGameJoin.Invoke(this,new GameJoinResponseEventArgs(response.game,response.characterId,response.gameId,response.admin));   
+                OnGameJoin.Invoke(this, new GameJoinResponseEventArgs(response.game, response.gameId, response.admin));
+                plugin.gameName = response.gameName;
+                plugin.gameAdmin = response.admin;
             }
         }
 
-        private void HandleLoginResponse(FWTLoginResponse response)
+        private void HandleLoginResponse(FWTMessage message)
         {
-            if (response.success == 0) { OnConnectionUpdate.Invoke(this, ConnectionStatus.LOGIN_SUCCESS); SendMessage(new FWTGameListRequest()); }
-            else if (response.success == 2) { OnConnectionUpdate.Invoke(this, ConnectionStatus.LOGIN_SUCCESS); SendMessage(new FWTGameListRequest()); }
+            FWTLoginResponse response = (FWTLoginResponse)message.data;
+            if (response.status == 0 || response.status == 2)
+            {
+                OnConnectionUpdate.Invoke(this, ConnectionStatus.LOGIN_SUCCESS);
+                token = response.token;
+                SendMessage(new FWTMessage(new FWTGameListRequest(), MessageType.GAMELIST_REQUEST));
+            }
             else { OnConnectionUpdate.Invoke(this, ConnectionStatus.LOGIN_FAILURE); }
         }
 
-        private void HandleGameListResponse(FWTGameListResponse response)
+        private void HandleLogoffResponse(FWTMessage message)
         {
-            OnGameListReceived.Invoke(this,response.wrappers);
+            OnConnectionUpdate.Invoke(this, ConnectionStatus.LOGOFF_SUCCESS);
+        }
+
+
+        private void HandleGameListResponse(FWTMessage message)
+        {
+            FWTGameListResponse response = (FWTGameListResponse)message.data;
+            OnGameListReceived.Invoke(this, response.gameArray);
         }
 
         public void Dispose()
         {
-            if(client != null)((IDisposable)client).Dispose();
-            if(stream != null)stream.Dispose();
+            client?.Dispose();
+            stream?.Dispose();
+        }
+
+        internal void OnGameListRequest(object? sender, EventArgs? e)
+        {
+            SendMessage(new FWTMessage(new FWTGameListRequest(), MessageType.GAMELIST_REQUEST));
         }
 
         internal void OnLocalCharacterUpdate(object? sender, FWTCharacter e)
         {
-            SendMessage(new FWTLocalCharacterUpdate(plugin.gameId,e));
+            SendMessage(new FWTMessage(new FWTLocalCharacterUpdate() { gameId = plugin.gameId, character = e }, MessageType.LOCALCHARACTER_UPDATE));
         }
 
         internal void OnMobCreated(object? sender, FWTMob e)
         {
-            SendMessage(new FWTMobCreateRequest(plugin.gameId,e));
+            SendMessage(new FWTMessage(new FWTMobCreateRequest() { gameId = plugin.gameId, mob = e }, MessageType.MOBCREATE_REQUEST));
         }
 
         internal void OnMobRemoved(object? sender, FWTMob e)
         {
-            SendMessage(new FWTMobRemoveRequest(plugin.gameId, e));
+            SendMessage(new FWTMessage(new FWTMobRemoveRequest() { gameId = plugin.gameId, mob = e }, MessageType.MOBREMOVE_REQUEST));
+        }
+
+        internal void OnCharacterCreated(object? sender, FWTCharacter e)
+        {
+            SendMessage(new FWTMessage(new FWTCharacterCreateRequest() { gameId = plugin.gameId, character = e }, MessageType.CHARACTERCREATE_REQUEST));
+        }
+
+        internal void OnCharacterRemoved(object? sender, FWTCharacter e)
+        {
+            SendMessage(new FWTMessage(new FWTCharacterRemoveRequest() { gameId = plugin.gameId, character = e }, MessageType.CHARACTERREMOVE_REQUEST));
         }
 
         internal void OnActionRequest(object? sender, FWTActionParameters e)
         {
             if (e.target == null) return;
-            SendMessage(new FWTActionRequest(plugin.gameId, -1, e,plugin.characterId));
+            SendMessage(new FWTMessage(new FWTActionRequest() { gameId = plugin.gameId, parameters = e }, MessageType.ACTION_REQUEST));
         }
 
         internal void OnRequestAcknowledged(object? sender, long e)
         {
-            SendMessage(new FWTActionAcknowledge(plugin.gameId, e, true));
+            SendMessage(new FWTMessage(new FWTActionAcknowledge() {gameId = plugin.gameId, requestId = e, accepted = true },MessageType.ACTION_ACKNOWLEDGE));
         }
 
         internal void OnRequestDenied(object? sender, long e)
         {
-            SendMessage(new FWTActionAcknowledge(plugin.gameId, e, false));
+            SendMessage(new FWTMessage(new FWTActionAcknowledge() { gameId = plugin.gameId, requestId = e, accepted = false }, MessageType.ACTION_ACKNOWLEDGE));
         }
 
-        internal void Disconnect()
+        internal void OnLogoffRequest()
         {
-            SendMessage(new FWTLogoffRequest());
+            SendMessage(new FWTMessage(new FWTLogoffRequest(), MessageType.LOGOFF_REQUEST));
         }
 
-        internal void OnGameCreateRequest(object? sender, GameListWindow.GameCreateRequestEventArgs e)
+        internal void OnGameCreateRequest(object? sender, string[] e)
         {
-            if (plugin.connectionStatus == ConnectionStatus.LOGIN_SUCCESS && plugin.currentGame == null)
+            if (plugin.connectionStatus == ConnectionStatus.LOGIN_SUCCESS && plugin.currentGame == null && e.Length == 2)
             {
-                SendMessage(new FWTGameCreateRequest(e.gameName, e.character));
+                SendMessage(new FWTMessage(new FWTGameCreateRequest() { name = e[0], pass = e[1] }, MessageType.GAMECREATE_REQUEST));
             }
         }
 
-        internal void OnGameJoinRequest(object? sender, GameListWindow.GameJoinRequestEventArgs e)
+        internal void OnGameJoinRequest(object? sender, GameJoinEventArgs e)
         {
             if (plugin.connectionStatus == ConnectionStatus.LOGIN_SUCCESS && plugin.currentGame == null)
             {
-                SendMessage(new FWTGameJoinRequest(e.game.id, e.character));
+                SendMessage(new FWTMessage(new FWTGameJoinRequest() { gameId = e.gameId, pass = e.password }, MessageType.GAMEJOIN_REQUEST));
             }
         }
 
@@ -292,14 +286,13 @@ namespace FoilwalkerTracker
         {
             if (plugin.connectionStatus == ConnectionStatus.LOGIN_SUCCESS && plugin.currentGame != null)
             {
-                SendMessage(new FWTGameLeaveRequest(e));
+                SendMessage(new FWTMessage(new FWTGameLeaveRequest() { gameId = e }, MessageType.GAMELEAVE_REQUEST));
             }
         }
 
-        internal class GameJoinResponseEventArgs(FWTGame game, long characterId, long gameId, bool admin)
+        internal class GameJoinResponseEventArgs(FWTGame game, long gameId, bool admin)
         {
             public FWTGame game = game;
-            public long characterId = characterId;
             public long gameId = gameId;
             public bool admin = admin;
         }

@@ -36,10 +36,12 @@ namespace FoilwalkerTracker.Windows
             if (plugin.currentGame == null) { ImGui.Text("Not connected to a game"); return; }
             foreach(FWTActionRequest request in actionRequests)
             {
-                var instigator = plugin.currentGame.entities.First(x => x.id == request.instigatorId);
+                var instigator = plugin.currentGame.entities.FirstOrDefault(x => x.id == request.parameters.instigator.id);
+                if (instigator == null) { actionRequests.Remove(request); continue; }
+                string reqtext = Utils.actionNames[request.parameters.type].Replace("@e1", request.parameters.target.name).Replace("@v1", request.parameters.amount.ToString());
                 ImGui.Text($"From {instigator.name}");
-                ImGui.Text($"{Utils.actionNames[request.parameters.type]} {request.parameters.target.name} for {request.parameters.amount}");
-                if(request.instigatorId != plugin.characterId)
+                ImGui.Text(reqtext);
+                if(!plugin.charactersId.Contains(request.parameters.instigator.id))
                 {
                     if (ImGui.Button($"Accept###Accept-{request.requestId}")) OnRequestAcknowledged.Invoke(this, request.requestId);
                     ImGui.SameLine();
@@ -53,13 +55,11 @@ namespace FoilwalkerTracker.Windows
 
         internal void OnActionRequestReceived(object? sender, FWTActionRequest e)
         {
-            plugin.outputToLog(e.requestId.ToString());
             if(!actionRequests.Exists(x => x.requestId == e.requestId)) actionRequests.Add(e);
         }
 
         internal void OnActionAcknowledgeReceived(object? sender, FWTActionAcknowledge e)
         {
-            plugin.outputToLog(e.requestId.ToString());
             if (actionRequests.Exists(x => x.requestId == e.requestId)) actionRequests.Remove(actionRequests.First(x => x.requestId == e.requestId));
         }
 
